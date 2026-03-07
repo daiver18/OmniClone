@@ -27,6 +27,7 @@ class CloneConfig:
     new_suffix: str
     new_label: str | None = None
     serial: str | None = None
+    icon_hue_shift: int = 0
 
     @property
     def new_package(self) -> str:
@@ -265,6 +266,22 @@ class CloneEngine:
         if config.new_label:
             strings_path = decompiled_dir / "res" / "values" / "strings.xml"
             update_strings_xml(strings_path, config.new_label)
+
+        # Modify icons if hue shift requested
+        if config.icon_hue_shift != 0:
+            self._modify_icons(decompiled_dir, config.icon_hue_shift)
+
+    def _modify_icons(self, decompiled_dir: Path, hue_shift: int) -> None:
+        """Apply hue shift to all launcher icons in the decompiled APK."""
+        from omniclone.core.icon import apply_color_filter
+
+        icon_dirs = list(decompiled_dir.glob("res/mipmap-*"))
+        icon_dirs += list(decompiled_dir.glob("res/drawable-*"))
+
+        for icon_dir in icon_dirs:
+            for png in icon_dir.glob("ic_launcher*.png"):
+                apply_color_filter(png, png, hue_shift=hue_shift)
+                logger.debug("Tinted icon: %s", png)
 
     def cleanup_workspace(self) -> None:
         """Remove all temporary files from workspace/."""
