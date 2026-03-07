@@ -34,6 +34,34 @@ class CloneConfig:
 
 
 @dataclass
+class BatchConfig:
+    """Configuration for batch clone operations."""
+
+    package: str
+    count: int
+    suffix_pattern: str = "clone{n}"
+    label_pattern: str = "{name} Clone {n}"
+    original_label: str = "App"
+    serial: str | None = None
+
+    def to_clone_configs(self) -> list[CloneConfig]:
+        """Generate individual CloneConfig for each clone."""
+        configs: list[CloneConfig] = []
+        for i in range(1, self.count + 1):
+            suffix = self.suffix_pattern.replace("{n}", str(i))
+            label = self.label_pattern.replace("{n}", str(i)).replace("{name}", self.original_label)
+            configs.append(
+                CloneConfig(
+                    package=self.package,
+                    new_suffix=suffix,
+                    new_label=label,
+                    serial=self.serial,
+                )
+            )
+        return configs
+
+
+@dataclass
 class CloneResult:
     """Result of a clone operation."""
 
@@ -180,6 +208,40 @@ class CloneEngine:
                 new_package=config.new_package,
                 error=str(exc),
             )
+
+    def batch_clone(
+        self,
+        batch_config: BatchConfig,
+        apk_path: Path | None = None,
+        on_progress: ProgressCallback | None = None,
+    ) -> list[CloneResult]:
+        """Clone multiple copies of an APK."""
+        progress = on_progress or (lambda *_: None)
+        configs = batch_config.to_clone_configs()
+        results: list[CloneResult] = []
+
+        # Pull once if using device
+        if apk_path is None:
+            if not batch_config.serial:
+                raise ValueError("Device serial required when no local APK provided")
+            self.workspace.mkdir(parents=True, exist_ok=True)
+            apk_path = self.adb.pull_apk(
+                batch_config.serial, batch_config.package, self.workspace
+            )
+
+        for i, config in enumerate(configs, 1):
+            progress(
+                f"Cloning {i}/{len(configs)}: {config.new_package}",
+                i,
+                len(configs),
+            )
+            result = self.clone_from_apk(apk_path, config, on_progress=None)
+            results.append(result)
+
+            if not result.success:
+                logger.warning("Clone %d failed: %s", i, result.error)
+
+        return results
 
     def _pull(self, config: CloneConfig) -> Path:
         """Extract APK from connected device."""
