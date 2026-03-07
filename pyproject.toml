@@ -38,6 +38,7 @@ dev = [
 
 [project.scripts]
 omniclone = "omniclone.cli.main:main"
+omniclone-gui = "omniclone.gui.app:run_gui"
 
 [build-system]
 requires = ["hatchling"]
