@@ -24,6 +24,7 @@ classifiers = [
 dependencies = [
     "customtkinter>=5.2.0",
     "Pillow>=10.0.0",
+    "rich>=13.0.0",
 ]
 
 [project.optional-dependencies]
@@ -75,3 +76,6 @@ indent-style = "space"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "integration: tests that require a real Android device (deselect with '-m not integration')",
+]
