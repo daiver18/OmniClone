@@ -32,6 +32,21 @@ def build_parser() -> argparse.ArgumentParser:
     pull.add_argument("-p", "--package", required=True, help="Package name to extract")
     pull.add_argument("-o", "--output", default="workspace", help="Output directory")
 
+    # ── clone ─────────────────────────────────────────────────────────
+    clone = sub.add_parser("clone", help="Clone an app with a new package name")
+    clone.add_argument("-s", "--serial", default=None, help="Device serial (omit to use --apk)")
+    clone.add_argument("-p", "--package", required=True, help="Original package name")
+    clone.add_argument("--suffix", required=True, help="Suffix for the cloned package")
+    clone.add_argument("--label", default=None, help="Display name for the clone")
+    clone.add_argument("--apk", default=None, help="Path to local APK (skip device pull)")
+    clone.add_argument("--no-install", action="store_true", help="Don't install after cloning")
+
+    # ── clean ─────────────────────────────────────────────────────────
+    sub.add_parser("clean", help="Remove temporary files from workspace")
+
+    # ── check-deps ────────────────────────────────────────────────────
+    sub.add_parser("check-deps", help="Verify all required external tools are installed")
+
     return parser
 
 
@@ -43,6 +58,28 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
 
+    # Commands that don't need ADB
+    if args.command == "check-deps":
+        from omniclone.utils.deps import check_all_tools
+        report = check_all_tools()
+        all_ok = True
+        for name, status in report.items():
+            icon = "✓" if status.found else "✗"
+            path_info = status.path or "NOT FOUND"
+            print(f"  {icon} {name}: {path_info}")
+            if not status.found:
+                print(f"      → {status.hint}")
+                all_ok = False
+        return 0 if all_ok else 1
+
+    if args.command == "clean":
+        from omniclone.core.engine import CloneEngine
+        engine = CloneEngine()
+        engine.cleanup_workspace()
+        print("  Workspace cleaned.")
+        return 0
+
+    # Commands that need ADB
     try:
         adb = ADBWrapper()
     except FileNotFoundError as exc:
@@ -69,6 +106,40 @@ def main(argv: list[str] | None = None) -> int:
         out = Path(args.output)
         path = adb.pull_apk(args.serial, args.package, out)
         print(f"APK saved to {path}")
+
+    elif args.command == "clone":
+        from pathlib import Path
+        from omniclone.core.engine import CloneEngine, CloneConfig
+
+        config = CloneConfig(
+            package=args.package,
+            new_suffix=args.suffix,
+            new_label=args.label,
+            serial=None if args.no_install else args.serial,
+        )
+
+        def _progress(step_name: str, step: int, total: int) -> None:
+            print(f"  [{step}/{total}] {step_name}...")
+
+        engine = CloneEngine()
+
+        if args.apk:
+            result = engine.clone_from_apk(Path(args.apk), config, on_progress=_progress)
+        else:
+            if not args.serial:
+                print("Error: --serial is required when not using --apk", file=sys.stderr)
+                return 1
+            result = engine.clone(config, on_progress=_progress)
+
+        if result.success:
+            print(f"\n  Done: cloned to {result.new_package}")
+            if result.signed_apk:
+                print(f"  APK: {result.signed_apk}")
+            if result.installed:
+                print(f"  Installed on device")
+        else:
+            print(f"\n  Clone failed: {result.error}", file=sys.stderr)
+            return 1
 
     return 0
 
