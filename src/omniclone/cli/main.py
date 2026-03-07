@@ -41,6 +41,17 @@ def build_parser() -> argparse.ArgumentParser:
     clone.add_argument("--apk", default=None, help="Path to local APK (skip device pull)")
     clone.add_argument("--no-install", action="store_true", help="Don't install after cloning")
 
+    # ── batch-clone ───────────────────────────────────────────────────
+    batch = sub.add_parser("batch-clone", help="Create multiple clones of an app")
+    batch.add_argument("-s", "--serial", default=None, help="Device serial")
+    batch.add_argument("-p", "--package", required=True, help="Original package name")
+    batch.add_argument("--count", type=int, required=True, help="Number of clones to create")
+    batch.add_argument("--suffix-pattern", default="clone{n}", help="Suffix pattern (use {n} for number)")
+    batch.add_argument("--label-pattern", default="{name} Clone {n}", help="Label pattern ({n}=number, {name}=original)")
+    batch.add_argument("--original-label", default="App", help="Original app display name")
+    batch.add_argument("--apk", default=None, help="Path to local APK")
+    batch.add_argument("--no-install", action="store_true", help="Don't install after cloning")
+
     # ── clean ─────────────────────────────────────────────────────────
     sub.add_parser("clean", help="Remove temporary files from workspace")
 
@@ -139,6 +150,43 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  Installed on device")
         else:
             print(f"\n  Clone failed: {result.error}", file=sys.stderr)
+            return 1
+
+    elif args.command == "batch-clone":
+        from pathlib import Path
+        from omniclone.core.engine import CloneEngine, BatchConfig
+
+        batch_config = BatchConfig(
+            package=args.package,
+            count=args.count,
+            suffix_pattern=args.suffix_pattern,
+            label_pattern=args.label_pattern,
+            original_label=args.original_label,
+            serial=None if args.no_install else args.serial,
+        )
+
+        def _progress(step_name: str, step: int, total: int) -> None:
+            print(f"  [{step}/{total}] {step_name}...")
+
+        engine = CloneEngine()
+        apk_path = Path(args.apk) if args.apk else None
+
+        if apk_path is None and not args.serial:
+            print("Error: --serial is required when not using --apk", file=sys.stderr)
+            return 1
+
+        results = engine.batch_clone(batch_config, apk_path=apk_path, on_progress=_progress)
+
+        successes = sum(1 for r in results if r.success)
+        failures = len(results) - successes
+        print(f"\n  Done: {successes} cloned, {failures} failed")
+        for r in results:
+            status = "✓" if r.success else "✗"
+            print(f"  {status} {r.new_package}")
+            if not r.success:
+                print(f"      Error: {r.error}")
+
+        if failures > 0:
             return 1
 
     return 0

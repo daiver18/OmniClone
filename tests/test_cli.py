@@ -35,3 +35,22 @@ def test_check_deps_parser() -> None:
     parser = build_parser()
     args = parser.parse_args(["check-deps"])
     assert args.command == "check-deps"
+
+
+def test_batch_clone_parser() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["batch-clone", "-s", "DEVICE123", "-p", "com.example.app", "--count", "5"])
+    assert args.command == "batch-clone"
+    assert args.count == 5
+
+
+def test_batch_clone_parser_custom_patterns() -> None:
+    parser = build_parser()
+    args = parser.parse_args([
+        "batch-clone", "-s", "DEVICE123", "-p", "com.example.app",
+        "--count", "3", "--suffix-pattern", "v{n}", "--label-pattern", "App v{n}",
+        "--original-label", "MyApp",
+    ])
+    assert args.suffix_pattern == "v{n}"
+    assert args.label_pattern == "App v{n}"
+    assert args.original_label == "MyApp"
