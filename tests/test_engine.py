@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from textwrap import dedent
 
-from omniclone.core.engine import CloneEngine, CloneConfig
-
+from omniclone.core.engine import CloneConfig, CloneEngine
 
 SAMPLE_MANIFEST = dedent("""\
     <?xml version="1.0" encoding="utf-8"?>
@@ -65,6 +64,7 @@ def test_modify_decompiled_changes_manifest(tmp_path: Path) -> None:
 
     # Verify manifest was updated
     from omniclone.core.manifest import ManifestEditor
+
     editor = ManifestEditor(decompiled / "AndroidManifest.xml")
     assert editor.package_name == "com.example.app.clone1"
 

@@ -46,8 +46,14 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("-s", "--serial", default=None, help="Device serial")
     batch.add_argument("-p", "--package", required=True, help="Original package name")
     batch.add_argument("--count", type=int, required=True, help="Number of clones to create")
-    batch.add_argument("--suffix-pattern", default="clone{n}", help="Suffix pattern (use {n} for number)")
-    batch.add_argument("--label-pattern", default="{name} Clone {n}", help="Label pattern ({n}=number, {name}=original)")
+    batch.add_argument(
+        "--suffix-pattern", default="clone{n}", help="Suffix pattern (use {n} for number)"
+    )
+    batch.add_argument(
+        "--label-pattern",
+        default="{name} Clone {n}",
+        help="Label pattern ({n}=number, {name}=original)",
+    )
     batch.add_argument("--original-label", default="App", help="Original app display name")
     batch.add_argument("--apk", default=None, help="Path to local APK")
     batch.add_argument("--no-install", action="store_true", help="Don't install after cloning")
@@ -72,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
     # Commands that don't need ADB
     if args.command == "check-deps":
         from omniclone.utils.deps import check_all_tools
+
         report = check_all_tools()
         all_ok = True
         for name, status in report.items():
@@ -85,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "clean":
         from omniclone.core.engine import CloneEngine
+
         engine = CloneEngine()
         engine.cleanup_workspace()
         print("  Workspace cleaned.")
@@ -120,7 +128,8 @@ def main(argv: list[str] | None = None) -> int:
 
     elif args.command == "clone":
         from pathlib import Path
-        from omniclone.core.engine import CloneEngine, CloneConfig
+
+        from omniclone.core.engine import CloneConfig, CloneEngine
 
         config = CloneConfig(
             package=args.package,
@@ -147,14 +156,15 @@ def main(argv: list[str] | None = None) -> int:
             if result.signed_apk:
                 print(f"  APK: {result.signed_apk}")
             if result.installed:
-                print(f"  Installed on device")
+                print("  Installed on device")
         else:
             print(f"\n  Clone failed: {result.error}", file=sys.stderr)
             return 1
 
     elif args.command == "batch-clone":
         from pathlib import Path
-        from omniclone.core.engine import CloneEngine, BatchConfig
+
+        from omniclone.core.engine import BatchConfig, CloneEngine
 
         batch_config = BatchConfig(
             package=args.package,

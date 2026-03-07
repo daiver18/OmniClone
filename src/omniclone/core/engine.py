@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from omniclone.core.adb import ADBWrapper
 from omniclone.core.apktool import ApktoolWrapper
@@ -226,9 +226,7 @@ class CloneEngine:
             if not batch_config.serial:
                 raise ValueError("Device serial required when no local APK provided")
             self.workspace.mkdir(parents=True, exist_ok=True)
-            apk_path = self.adb.pull_apk(
-                batch_config.serial, batch_config.package, self.workspace
-            )
+            apk_path = self.adb.pull_apk(batch_config.serial, batch_config.package, self.workspace)
 
         for i, config in enumerate(configs, 1):
             progress(

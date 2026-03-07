@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from omniclone.core.engine import CloneConfig, BatchConfig
+from omniclone.core.engine import BatchConfig
 
 
 def test_batch_config_generates_configs() -> None:

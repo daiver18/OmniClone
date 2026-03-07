@@ -62,7 +62,9 @@ class ADBWrapper:
         if third_party_only:
             cmd.append("-3")
         output = self._run(cmd, serial=serial)
-        return [line.replace("package:", "").strip() for line in output.splitlines() if line.strip()]
+        return [
+            line.replace("package:", "").strip() for line in output.splitlines() if line.strip()
+        ]
 
     def pull_apk(self, serial: str, package: str, output_dir: Path) -> Path:
         """Extract an APK from a device to local filesystem."""

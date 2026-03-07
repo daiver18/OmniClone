@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from omniclone.utils.config import load_config, OmniCloneConfig
+from omniclone.utils.config import OmniCloneConfig, load_config
 
 
 def test_default_config() -> None:

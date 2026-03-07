@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import threading
-from pathlib import Path
 
 import customtkinter as ctk
 
@@ -113,14 +112,12 @@ class OmniCloneApp(ctk.CTk):
                 adb = ADBWrapper()
                 devices = adb.devices()
                 self.after(0, lambda: self._update_device_list(devices))
-            except Exception as exc:
-                self.after(0, lambda: self._log(f"Error: {exc}"))
+            except Exception as e:
+                self.after(0, lambda e=e: self._log(f"Error: {e}"))
             finally:
                 self.after(
                     0,
-                    lambda: self.refresh_btn.configure(
-                        state="normal", text="Refresh Devices"
-                    ),
+                    lambda: self.refresh_btn.configure(state="normal", text="Refresh Devices"),
                 )
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -142,8 +139,8 @@ class OmniCloneApp(ctk.CTk):
                 adb = ADBWrapper()
                 packages = adb.list_packages(serial)
                 self.after(0, lambda: self._update_app_list(packages))
-            except Exception as exc:
-                self.after(0, lambda: self._log(f"Error fetching apps: {exc}"))
+            except Exception as e:
+                self.after(0, lambda e=e: self._log(f"Error fetching apps: {e}"))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -212,14 +209,12 @@ class OmniCloneApp(ctk.CTk):
                 self.after(0, lambda: self._log(msg))
                 self.after(0, lambda: self.progress_bar.set(1.0))
 
-            except Exception as exc:
-                self.after(0, lambda: self._log(f"Error: {exc}"))
+            except Exception as e:
+                self.after(0, lambda e=e: self._log(f"Error: {e}"))
             finally:
                 self.after(
                     0,
-                    lambda: self.clone_btn.configure(
-                        state="normal", text="Start Clone"
-                    ),
+                    lambda: self.clone_btn.configure(state="normal", text="Start Clone"),
                 )
 
         threading.Thread(target=_worker, daemon=True).start()

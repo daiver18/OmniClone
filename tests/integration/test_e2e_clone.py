@@ -6,11 +6,12 @@ Requires: USB-connected Android device with USB debugging enabled.
 
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
 
+import pytest
+
 from omniclone.core.adb import ADBWrapper
-from omniclone.core.engine import CloneEngine, CloneConfig
+from omniclone.core.engine import CloneConfig, CloneEngine
 
 
 @pytest.fixture
