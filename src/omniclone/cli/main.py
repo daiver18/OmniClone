@@ -58,6 +58,15 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--apk", default=None, help="Path to local APK")
     batch.add_argument("--no-install", action="store_true", help="Don't install after cloning")
 
+    # ── clone-whatsapp ─────────────────────────────────────────────────
+    wa = sub.add_parser("clone-whatsapp", help="Clone WhatsApp with signature bypass")
+    wa.add_argument("-s", "--serial", required=True, help="Device serial number")
+    wa.add_argument(
+        "--count", type=int, default=1, help="Number of clones to create (default: 1)"
+    )
+    wa.add_argument("--apk", default=None, help="Path to local WhatsApp APK (skip device pull)")
+    wa.add_argument("--no-install", action="store_true", help="Don't install after cloning")
+
     # ── clean ─────────────────────────────────────────────────────────
     sub.add_parser("clean", help="Remove temporary files from workspace")
 
@@ -198,6 +207,45 @@ def main(argv: list[str] | None = None) -> int:
 
         if failures > 0:
             return 1
+
+    elif args.command == "clone-whatsapp":
+        from pathlib import Path
+
+        from omniclone.core.engine import CloneConfig, CloneEngine
+
+        def _progress(step_name: str, step: int, total: int) -> None:
+            print(f"  [{step}/{total}] {step_name}...")
+
+        engine = CloneEngine()
+
+        # Pull APK if not provided
+        if args.apk:
+            apk_path = Path(args.apk)
+        else:
+            print("  Pulling WhatsApp APK from device...")
+            apk_path = adb.pull_apk(args.serial, "com.whatsapp", engine.workspace)
+            print(f"  APK saved: {apk_path}")
+
+        serial = None if args.no_install else args.serial
+
+        for i in range(1, args.count + 1):
+            print(f"\n=== Clone {i}/{args.count} ===")
+            config = CloneConfig(
+                package="com.whatsapp",
+                new_suffix=f"clone{i}",
+                serial=serial,
+            )
+            result = engine.clone_whatsapp(
+                apk_path, config, on_progress=_progress, clone_id=i
+            )
+            if result.success:
+                print(f"  Done: {result.new_package}")
+                if result.signed_apk:
+                    print(f"    APK: {result.signed_apk}")
+                if result.installed:
+                    print("    Installed on device")
+            else:
+                print(f"  Failed: {result.error}")
 
     return 0
 

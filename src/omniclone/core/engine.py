@@ -10,7 +10,10 @@ from pathlib import Path
 from omniclone.core.adb import ADBWrapper
 from omniclone.core.apktool import ApktoolWrapper
 from omniclone.core.binary_patch import patch_apk_binary
+from omniclone.core.dex_injector import inject_hook_dex
+from omniclone.core.hook_builder import get_hook_dex
 from omniclone.core.manifest import ManifestEditor, update_strings_xml
+from omniclone.core.signature import extract_signature_hex
 from omniclone.core.signer import SignerWrapper
 from omniclone.utils.logger import setup_logger
 
@@ -282,6 +285,99 @@ class CloneEngine:
 
         except Exception as exc:
             logger.error("Binary clone failed at step %d: %s", step, exc)
+            return CloneResult(
+                success=False,
+                original_package=config.package,
+                new_package=f"{config.package}.clone{clone_id}",
+                error=str(exc),
+            )
+
+    def clone_whatsapp(
+        self,
+        apk_path: Path,
+        config: CloneConfig,
+        on_progress: ProgressCallback | None = None,
+        clone_id: int = 1,
+    ) -> CloneResult:
+        """Clone WhatsApp with signature bypass for functional multi-instance.
+
+        Pipeline:
+            1. Extract original signature from APK
+            2. Patch binary manifest (same-length package rename)
+            3. Inject hook DEX + signature asset into patched APK
+            4. Sign with debug key
+            5. Install on device
+
+        Args:
+            apk_path: Path to the original WhatsApp APK.
+            config: Clone configuration.
+            on_progress: Optional progress callback.
+            clone_id: Numeric identifier for this clone (1-99).
+        """
+        progress = on_progress or (lambda *_: None)
+        total = 5
+        step = 0
+
+        try:
+            # Phase 1: Extract original signature
+            step += 1
+            progress("Extracting original signature", step, total)
+            sig_hex = extract_signature_hex(apk_path)
+
+            # Phase 2: Binary manifest patch
+            step += 1
+            progress("Patching binary manifest", step, total)
+            self.workspace.mkdir(parents=True, exist_ok=True)
+            patched_apk = self.workspace / f"{config.package}_clone{clone_id}_patched.apk"
+
+            patched_apk, new_package = patch_apk_binary(
+                input_apk=apk_path,
+                output_apk=patched_apk,
+                original_package=config.package,
+                clone_id=clone_id,
+            )
+
+            # Phase 3: Inject hook DEX + signature asset
+            step += 1
+            progress("Injecting signature bypass hook", step, total)
+            hook_dex = get_hook_dex()
+            injected_apk = self.workspace / f"{config.package}_clone{clone_id}_injected.apk"
+            inject_hook_dex(
+                patched_apk,
+                hook_dex,
+                injected_apk,
+                signature_hex=sig_hex,
+            )
+
+            # Phase 4: Sign
+            step += 1
+            progress("Signing APK", step, total)
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            signed_apk = self.signer.sign(
+                injected_apk,
+                self.output_dir / f"{new_package}.apk",
+            )
+
+            # Phase 5: Install
+            step += 1
+            installed = False
+            if config.serial:
+                progress("Installing on device", step, total)
+                self.adb.install_apk(config.serial, signed_apk)
+                installed = True
+            else:
+                progress("Skipping install (no device serial)", step, total)
+
+            return CloneResult(
+                success=True,
+                original_package=config.package,
+                new_package=new_package,
+                signed_apk=signed_apk,
+                installed=installed,
+            )
+
+        except Exception as exc:
+            logger.error("WhatsApp clone failed at step %d: %s", step, exc)
             return CloneResult(
                 success=False,
                 original_package=config.package,
