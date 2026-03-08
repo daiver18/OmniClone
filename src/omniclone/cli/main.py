@@ -218,12 +218,12 @@ def main(argv: list[str] | None = None) -> int:
 
         engine = CloneEngine()
 
-        # Pull APK if not provided
+        # Pull APK if not provided (merged with splits for native libs)
         if args.apk:
             apk_path = Path(args.apk)
         else:
-            print("  Pulling WhatsApp APK from device...")
-            apk_path = adb.pull_apk(args.serial, "com.whatsapp", engine.workspace)
+            print("  Pulling WhatsApp APK from device (merging splits)...")
+            apk_path = adb.pull_apk_merged(args.serial, "com.whatsapp", engine.workspace)
             print(f"  APK saved: {apk_path}")
 
         serial = None if args.no_install else args.serial

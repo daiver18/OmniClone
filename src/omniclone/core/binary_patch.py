@@ -1,19 +1,28 @@
-"""Binary APK manifest patcher for complex/obfuscated apps.
+"""Binary APK patcher for complex/obfuscated apps.
 
-When apps like Instagram have obfuscated resources that break apktool's
-decompile/recompile cycle, this module provides an alternative approach:
-directly patch the binary AndroidManifest.xml inside the APK ZIP without
-touching the resource table or DEX files.
+When apps like Instagram or WhatsApp have obfuscated resources that break
+apktool's decompile/recompile cycle, this module patches both the binary
+AndroidManifest.xml **and** DEX files inside the APK ZIP.
 
-The key insight is using **same-length string replacement** in the binary
-manifest's UTF-16LE string pool.  By choosing a replacement token with
-exactly the same character count as the original (e.g. "instagram" →
-"igclone01"), all string pool offsets stay valid and the manifest remains
-structurally intact.
+Key design choice: **sort-order-preserving replacement**.
+
+DEX files require their string table to be sorted in MUTF-8 order.  A naive
+rename like ``"whatsapp"`` → ``"clone001"`` breaks this ordering ('c' < 'w').
+Instead, we change only the **last character** of the app segment:
+
+    ``"whatsapp"`` → ``"whatsapq"``  (clone 1)
+    ``"whatsapp"`` → ``"whatsapr"``  (clone 2)
+
+Since ``'q'`` is the ASCII successor of ``'p'``, no string can exist between
+``"whatsapp"`` and ``"whatsapq"`` in any sorted table — the relative order of
+every string in the DEX is preserved.
 """
 
 from __future__ import annotations
 
+import hashlib
+import struct
+import zlib
 import zipfile
 from pathlib import Path
 
@@ -22,58 +31,88 @@ from omniclone.utils.logger import setup_logger
 logger = setup_logger("omniclone.binary_patch")
 
 
-def _generate_replacement(original: str, clone_id: int) -> str:
-    """Generate a same-length replacement for the app identifier.
+# ---------------------------------------------------------------------------
+# Replacement helpers
+# ---------------------------------------------------------------------------
 
-    Replaces the *second segment* of the package name (e.g. "instagram"
-    in ``com.instagram.android``) with a clone identifier that has the
-    exact same character count.
+def _generate_replacement(original: str, clone_id: int) -> str:
+    """Generate a same-length, sort-order-preserving replacement.
+
+    Changes only the last character of the segment by adding *clone_id*
+    to its ASCII value.  This guarantees:
+
+    - Same byte length (both UTF-8 and UTF-16).
+    - The replacement sorts immediately after the original in any
+      string table, preserving DEX string_ids ordering.
+
+    Supports up to 10 clones for typical segments (a–z range).
 
     Args:
-        original: The second segment to replace (e.g. ``"instagram"``).
-        clone_id: Numeric identifier for this clone (1-99).
+        original: The segment to replace (e.g. ``"whatsapp"``).
+        clone_id: Numeric identifier (1–10).
 
     Returns:
-        A replacement string with the same length.
+        Replacement string with the same length.
 
     Raises:
-        ValueError: If a same-length replacement cannot be generated.
+        ValueError: If clone_id would produce a non-alphanumeric character.
     """
-    target_len = len(original)
-    # Build the replacement: prefix + zero-padded id
-    prefix = "clone"
-    id_str = str(clone_id)
-    padding_needed = target_len - len(prefix) - len(id_str)
+    last_char = original[-1]
+    new_ord = ord(last_char) + clone_id
 
-    if padding_needed < 0:
-        # Segment too short — just use "c" prefix + id + zero-fill
-        prefix = "c"
-        padding_needed = target_len - len(prefix) - len(id_str)
-        if padding_needed < 0:
-            raise ValueError(
-                f"Cannot generate same-length replacement for '{original}' "
-                f"(len={target_len}) with clone_id={clone_id}"
-            )
+    # Ensure we stay in lowercase alpha range
+    if new_ord > ord("z"):
+        raise ValueError(
+            f"clone_id={clone_id} exceeds safe range for segment "
+            f"'{original}' (last char '{last_char}' + {clone_id} > 'z')"
+        )
 
-    replacement = prefix + "0" * padding_needed + id_str
-    assert len(replacement) == target_len, (
-        f"Length mismatch: '{replacement}' ({len(replacement)}) "
-        f"vs '{original}' ({target_len})"
-    )
-    return replacement
+    return original[:-1] + chr(new_ord)
 
 
 def _extract_app_segment(package: str) -> str:
     """Extract the app-specific segment from a package name.
 
-    For ``com.instagram.android`` returns ``"instagram"``.
-    For ``com.whatsapp`` returns ``"whatsapp"``.
+    ``com.whatsapp`` → ``"whatsapp"``
+    ``com.instagram.android`` → ``"instagram"``
     """
     parts = package.split(".")
-    if len(parts) >= 2:
-        return parts[1]
-    return parts[0]
+    return parts[1] if len(parts) >= 2 else parts[0]
 
+
+# ---------------------------------------------------------------------------
+# DEX checksum repair
+# ---------------------------------------------------------------------------
+
+def _fix_dex_header(dex_data: bytearray) -> None:
+    """Recalculate DEX file checksum and SHA-1 signature after patching.
+
+    DEX header:
+      0x08..0x0B  Adler32 checksum  (of bytes 0x0C → EOF)
+      0x0C..0x1F  SHA-1 signature   (of bytes 0x20 → EOF)
+    """
+    sha1 = hashlib.sha1(bytes(dex_data[0x20:])).digest()
+    dex_data[0x0C:0x20] = sha1
+
+    checksum = zlib.adler32(bytes(dex_data[0x0C:])) & 0xFFFFFFFF
+    struct.pack_into("<I", dex_data, 0x08, checksum)
+
+
+def _is_dex_file(filename: str) -> bool:
+    """Check if a ZIP entry is a DEX file (classes.dex, classes2.dex, …)."""
+    import re
+
+    return bool(re.match(r"classes\d*\.dex$", filename))
+
+
+def _is_native_lib(filename: str) -> bool:
+    """Check if a ZIP entry is a native library (.so file)."""
+    return filename.startswith("lib/") and filename.endswith(".so")
+
+
+# ---------------------------------------------------------------------------
+# Main patching logic
+# ---------------------------------------------------------------------------
 
 def patch_apk_binary(
     input_apk: Path,
@@ -81,82 +120,118 @@ def patch_apk_binary(
     original_package: str,
     clone_id: int = 1,
 ) -> tuple[Path, str]:
-    """Patch an APK's binary manifest using same-length string replacement.
+    """Patch an APK's manifest and DEX files using sort-preserving replacement.
 
-    This approach replaces the app identifier segment in ALL strings within
-    the binary AndroidManifest.xml, changing the package name and all
-    provider authorities simultaneously.
+    Replaces the app-identifier segment in **all** strings across the
+    binary manifest (UTF-16LE) and DEX files (MUTF-8).  Because the
+    replacement changes only the last character of the segment, DEX
+    string table sort order is preserved and checksums are recalculated.
 
     Args:
         input_apk: Path to the original APK file.
-        output_apk: Path where the patched (unsigned) APK will be saved.
-        original_package: The original package name (e.g. ``com.instagram.android``).
-        clone_id: Numeric identifier for this clone (1-99).
+        output_apk: Where to write the patched (unsigned) APK.
+        original_package: Original package name (e.g. ``com.whatsapp``).
+        clone_id: Clone identifier (1–10).
 
     Returns:
         Tuple of (output_path, new_package_name).
-
-    Raises:
-        ValueError: If same-length replacement cannot be generated.
-        FileNotFoundError: If the input APK or AndroidManifest.xml is missing.
     """
     if not input_apk.exists():
         raise FileNotFoundError(f"Input APK not found: {input_apk}")
 
-    # Determine the segment to replace (e.g. "instagram")
     app_segment = _extract_app_segment(original_package)
     replacement = _generate_replacement(app_segment, clone_id)
-
     new_package = original_package.replace(app_segment, replacement)
+
     logger.info(
         "Binary patch: '%s' -> '%s' (segment: '%s' -> '%s')",
-        original_package,
-        new_package,
-        app_segment,
-        replacement,
+        original_package, new_package, app_segment, replacement,
     )
 
-    # Read the binary manifest from the APK
+    # --- Prepare replacement bytes for both encodings ---
+    old_utf16 = app_segment.encode("utf-16-le")
+    new_utf16 = replacement.encode("utf-16-le")
+    old_utf8 = app_segment.encode("utf-8")
+    new_utf8 = replacement.encode("utf-8")
+    assert len(old_utf16) == len(new_utf16), "UTF-16 length mismatch"
+    assert len(old_utf8) == len(new_utf8), "UTF-8 length mismatch"
+
+    # --- Read and patch the binary manifest ---
     with zipfile.ZipFile(str(input_apk), "r") as zin:
         if "AndroidManifest.xml" not in zin.namelist():
             raise FileNotFoundError("AndroidManifest.xml not found in APK")
         manifest = bytearray(zin.read("AndroidManifest.xml"))
 
-    # In-place replacement using UTF-16LE (standard Android binary XML encoding)
-    old_bytes = app_segment.encode("utf-16-le")
-    new_bytes = replacement.encode("utf-16-le")
-    assert len(old_bytes) == len(new_bytes), "UTF-16 byte lengths must match"
+    manifest_count = _replace_all(manifest, old_utf16, new_utf16)
+    logger.info("Replaced %d occurrences in binary manifest", manifest_count)
 
-    count = 0
-    pos = 0
-    while True:
-        idx = manifest.find(old_bytes, pos)
-        if idx < 0:
-            break
-        manifest[idx : idx + len(old_bytes)] = new_bytes
-        count += 1
-        pos = idx + len(new_bytes)
-
-    logger.info("Replaced %d occurrences in binary manifest", count)
-
-    if count == 0:
+    if manifest_count == 0:
         raise ValueError(
-            f"No occurrences of '{app_segment}' found in binary manifest. "
-            f"The APK may use a non-standard manifest format."
+            f"No occurrences of '{app_segment}' found in binary manifest."
         )
 
-    # Rebuild APK: copy all entries, replacing the manifest and stripping signatures
+    # --- Rebuild APK: patch manifest + DEX + .so, strip META-INF ---
     output_apk.parent.mkdir(parents=True, exist_ok=True)
+    total_dex_count = 0
+    total_so_count = 0
+
     with zipfile.ZipFile(str(input_apk), "r") as zin:
         with zipfile.ZipFile(str(output_apk), "w") as zout:
             for item in zin.infolist():
-                # Skip signature files (we'll re-sign later)
                 if item.filename.startswith("META-INF/"):
                     continue
+
                 data = zin.read(item.filename)
+
                 if item.filename == "AndroidManifest.xml":
                     data = bytes(manifest)
+
+                elif _is_dex_file(item.filename):
+                    dex = bytearray(data)
+                    n = _replace_all(dex, old_utf8, new_utf8)
+                    if n > 0:
+                        _fix_dex_header(dex)
+                        logger.info(
+                            "Patched %d occurrences in %s (checksum fixed)",
+                            n, item.filename,
+                        )
+                        total_dex_count += n
+                        data = bytes(dex)
+
+                elif _is_native_lib(item.filename):
+                    # Patch native libraries: JNI uses UTF-8 strings for
+                    # class names ("com/whatsapp/Foo") and RegisterNatives
+                    # class descriptors.  Same-length replacement keeps ELF
+                    # section offsets valid.
+                    so = bytearray(data)
+                    n = _replace_all(so, old_utf8, new_utf8)
+                    if n > 0:
+                        logger.info(
+                            "Patched %d occurrences in %s",
+                            n, item.filename,
+                        )
+                        total_so_count += n
+                        data = bytes(so)
+
                 zout.writestr(item, data)
 
-    logger.info("Patched APK saved: %s (%.1f MB)", output_apk, output_apk.stat().st_size / 1024 / 1024)
+    logger.info(
+        "Patched APK saved: %s (%.1f MB) — manifest: %d, dex: %d, so: %d replacements",
+        output_apk, output_apk.stat().st_size / 1024 / 1024,
+        manifest_count, total_dex_count, total_so_count,
+    )
     return output_apk, new_package
+
+
+def _replace_all(buf: bytearray, old: bytes, new: bytes) -> int:
+    """In-place same-length replacement of all occurrences. Returns count."""
+    count = 0
+    pos = 0
+    while True:
+        idx = buf.find(old, pos)
+        if idx < 0:
+            break
+        buf[idx : idx + len(old)] = new
+        count += 1
+        pos = idx + len(new)
+    return count
