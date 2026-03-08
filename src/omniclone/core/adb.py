@@ -67,13 +67,26 @@ class ADBWrapper:
         ]
 
     def pull_apk(self, serial: str, package: str, output_dir: Path) -> Path:
-        """Extract an APK from a device to local filesystem."""
-        apk_path_raw = self._run(["shell", "pm", "path", package], serial=serial).strip()
-        apk_device_path = apk_path_raw.replace("package:", "").strip()
+        """Extract the base APK from a device to local filesystem.
+
+        If the app uses split APKs, only the base.apk is extracted.
+        """
+        raw_output = self._run(["shell", "pm", "path", package], serial=serial)
+        apk_paths = [
+            line.replace("package:", "").strip()
+            for line in raw_output.splitlines()
+            if line.strip().startswith("package:")
+        ]
+
+        if not apk_paths:
+            raise RuntimeError(f"No APK found for package: {package}")
+
+        # Prefer base.apk for split APK apps, otherwise take the first one
+        base_apk = next((p for p in apk_paths if p.endswith("base.apk")), apk_paths[0])
 
         output_dir.mkdir(parents=True, exist_ok=True)
         local_path = output_dir / f"{package}.apk"
-        self._run(["pull", apk_device_path, str(local_path)], serial=serial)
+        self._run(["pull", base_apk, str(local_path)], serial=serial)
         return local_path
 
     def install_apk(self, serial: str, apk_path: Path) -> str:

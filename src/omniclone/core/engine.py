@@ -9,6 +9,7 @@ from pathlib import Path
 
 from omniclone.core.adb import ADBWrapper
 from omniclone.core.apktool import ApktoolWrapper
+from omniclone.core.binary_patch import patch_apk_binary
 from omniclone.core.manifest import ManifestEditor, update_strings_xml
 from omniclone.core.signer import SignerWrapper
 from omniclone.utils.logger import setup_logger
@@ -158,19 +159,29 @@ class CloneEngine:
         apk_path: Path,
         config: CloneConfig,
         on_progress: ProgressCallback | None = None,
+        no_res: bool = False,
     ) -> CloneResult:
-        """Clone from a local APK file instead of pulling from device."""
+        """Clone from a local APK file instead of pulling from device.
+
+        Args:
+            apk_path: Local APK file.
+            config: Clone configuration.
+            on_progress: Optional progress callback.
+            no_res: If True, skip resource decoding (for complex/obfuscated apps).
+                When True, only the manifest is modified (no label/strings changes).
+        """
         progress = on_progress or (lambda *_: None)
         step = 0
 
         try:
             step += 1
-            progress("Decompiling APK", step, 5)
-            decompiled_dir = self.apktool.decompile(apk_path)
+            mode = " (no-res mode)" if no_res else ""
+            progress(f"Decompiling APK{mode}", step, 5)
+            decompiled_dir = self.apktool.decompile(apk_path, no_res=no_res)
 
             step += 1
             progress("Modifying package name and labels", step, 5)
-            self._modify_decompiled(decompiled_dir, config)
+            self._modify_decompiled(decompiled_dir, config, no_res=no_res)
 
             step += 1
             progress("Recompiling APK", step, 5)
@@ -207,6 +218,74 @@ class CloneEngine:
                 success=False,
                 original_package=config.package,
                 new_package=config.new_package,
+                error=str(exc),
+            )
+
+    def clone_binary(
+        self,
+        apk_path: Path,
+        config: CloneConfig,
+        on_progress: ProgressCallback | None = None,
+        clone_id: int = 1,
+    ) -> CloneResult:
+        """Clone using binary manifest patching (for complex/obfuscated apps).
+
+        This bypasses apktool entirely by patching the binary AndroidManifest.xml
+        in-place.  It works with apps that have obfuscated resources (Instagram,
+        Facebook, etc.) where the standard decompile/recompile cycle fails.
+
+        Limitations:
+            - Cannot change the app label (resource strings are untouched).
+            - Cannot modify icons.
+            - Package name format is constrained to same-length replacement.
+        """
+        progress = on_progress or (lambda *_: None)
+        step = 0
+
+        try:
+            step += 1
+            progress("Patching binary manifest", step, 3)
+            self.workspace.mkdir(parents=True, exist_ok=True)
+            unsigned_apk = self.workspace / f"{config.package}_clone{clone_id}_unsigned.apk"
+
+            patched_apk, new_package = patch_apk_binary(
+                input_apk=apk_path,
+                output_apk=unsigned_apk,
+                original_package=config.package,
+                clone_id=clone_id,
+            )
+
+            step += 1
+            progress("Signing APK", step, 3)
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            signed_apk = self.signer.sign(
+                patched_apk,
+                self.output_dir / f"{new_package}.apk",
+            )
+
+            step += 1
+            installed = False
+            if config.serial:
+                progress("Installing on device", step, 3)
+                self.adb.install_apk(config.serial, signed_apk)
+                installed = True
+            else:
+                progress("Skipping install (no device serial)", step, 3)
+
+            return CloneResult(
+                success=True,
+                original_package=config.package,
+                new_package=new_package,
+                signed_apk=signed_apk,
+                installed=installed,
+            )
+
+        except Exception as exc:
+            logger.error("Binary clone failed at step %d: %s", step, exc)
+            return CloneResult(
+                success=False,
+                original_package=config.package,
+                new_package=f"{config.package}.clone{clone_id}",
                 error=str(exc),
             )
 
@@ -249,24 +328,30 @@ class CloneEngine:
         self.workspace.mkdir(parents=True, exist_ok=True)
         return self.adb.pull_apk(config.serial, config.package, self.workspace)
 
-    def _modify_decompiled(self, decompiled_dir: Path, config: CloneConfig) -> None:
-        """Modify the decompiled APK: package name, authorities, app label."""
+    def _modify_decompiled(
+        self, decompiled_dir: Path, config: CloneConfig, no_res: bool = False
+    ) -> None:
+        """Modify the decompiled APK: package name, authorities, app label.
+
+        When *no_res* is True, resources were not decoded so only the manifest
+        is modified (strings.xml and icons are left untouched).
+        """
         manifest_path = decompiled_dir / "AndroidManifest.xml"
         editor = ManifestEditor(manifest_path)
 
         editor.set_package_name(config.new_package)
 
-        if config.new_label:
+        if config.new_label and not no_res:
             editor.set_app_label(config.new_label)
 
         editor.save()
 
-        if config.new_label:
+        if config.new_label and not no_res:
             strings_path = decompiled_dir / "res" / "values" / "strings.xml"
             update_strings_xml(strings_path, config.new_label)
 
-        # Modify icons if hue shift requested
-        if config.icon_hue_shift != 0:
+        # Modify icons if hue shift requested (only when resources are decoded)
+        if config.icon_hue_shift != 0 and not no_res:
             self._modify_icons(decompiled_dir, config.icon_hue_shift)
 
     def _modify_icons(self, decompiled_dir: Path, hue_shift: int) -> None:
