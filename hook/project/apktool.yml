@@ -1,0 +1,14 @@
+!!brut.androlib.meta.MetaInfo
+apkFileName: hook.apk
+compressionType: false
+isFrameworkApk: false
+sdkInfo:
+  minSdkVersion: '21'
+  targetSdkVersion: '34'
+usesFramework:
+  ids:
+  - 1
+version: 3.0.1
+versionInfo:
+  versionCode: 1
+  versionName: 1.0
